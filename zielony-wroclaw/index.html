@@ -145,6 +145,10 @@ canvas{display:block;width:100%;height:190px}
 #wlabels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
 .wlabel{position:absolute;left:0;top:0;white-space:nowrap;font-weight:700;font-size:.78rem;padding:2px 8px;border-radius:10px;
   background:rgba(4,20,11,.78);border:1px solid var(--neon-dim);color:var(--text)}
+.wlabel.npc{font-size:.74rem;padding:1px 7px;border-color:var(--yellow);background:rgba(40,30,5,.82)}
+.wlabel.npc.have{border-color:var(--neon);background:rgba(8,40,12,.88);color:var(--neon)}
+#wsell{background:linear-gradient(180deg,#ffd94a,#d99a12);border-color:var(--yellow);color:#221500;max-width:230px;white-space:normal;text-align:right;animation:pop .2s}
+#wsell.off{background:rgba(16,27,22,.92);color:var(--muted);border-color:var(--line)}
 .wlabel.here{border-color:var(--neon);color:var(--neon);box-shadow:var(--glow)}
 .whud{position:absolute;left:10px;top:10px;max-width:calc(100% - 150px);background:rgba(4,20,11,.78);border:1px solid var(--line);border-radius:12px;padding:6px 10px;pointer-events:none}
 #wloc{font-weight:800;font-size:1.05rem;color:var(--neon);text-shadow:var(--glow)}
@@ -237,6 +241,7 @@ table.rank{width:100%;border-collapse:collapse;font-size:.88rem}
   .mkt td,.mkt th{padding:7px 3px;font-size:.84rem}
   .hide-m{display:none}
   #whelp{display:none}
+  #wsell{max-width:190px;font-size:.84rem}
   #mini{width:96px;height:96px}
   .whud{max-width:calc(100% - 124px)}
   #toasts{bottom:78px}
@@ -256,8 +261,8 @@ table.rank{width:100%;border-collapse:collapse;font-size:.88rem}
     <canvas id="mini" width="236" height="236" aria-hidden="true"></canvas>
     <div id="wwarn" style="display:none">🚓 Patrol patrzy ci na plecak — odjedź!</div>
     <div id="joy" aria-label="Joystick"><i></i></div>
-    <div class="wbtns"><button class="btn small" data-act="toggleMap">🗺️ Plan miasta</button><button class="btn primary" id="wact" data-act="worldAct">📈 Handluj</button></div>
-    <div id="whelp">WASD / strzałki — jazda · E — handel</div>
+    <div class="wbtns"><button class="btn small" data-act="toggleMap">🗺️ Plan miasta</button><button class="btn primary" id="wsell" data-act="streetSell" style="display:none"></button><button class="btn primary" id="wact" data-act="worldAct">📈 Handluj</button></div>
+    <div id="whelp">WASD / strzałki — jazda · E — sprzedaj klientowi / rynek</div>
   </section>
   <main id="view"></main>
 </div>
@@ -311,7 +316,8 @@ const CONFIG = {
   world: { scale: 7, zoneRadius: 75, cell: 24, half: 348, riverHalf: 13, bridgeEvery: 72, waterSlow: 0.35,
            speeds: [26, 36, 46], accel: 50, turn: 2.3,
            patrols: 4, patrolSpeed: 13, patrolRange: 24, patrolHeat: 1.5, patrolHeatCap: 60,
-           pickups: 5, pickupMin: 40, pickupMax: 140, pickupDayBonus: 0.08 },
+           pickups: 5, pickupMin: 40, pickupMax: 140, pickupDayBonus: 0.08,
+           npcPerDistrict: 6, npcSpeed: 3.2, npcRange: 8, npcCooldown: 18, streetPremium: 1.05, streetQty: [0.03, 0.09] },
   score: { winBase: 1000000, perDayLeft: 25000 }
 };
 
@@ -616,12 +622,14 @@ const Game = {
     return ok('Kupiono ' + q + ' g ' + STR[s].name + ' za ' + zl(cost) + '.');
   },
 
-  sell(s, q) {
+  streetQuote(s, q) { return Math.floor(Market.quoteSell(S.loc, s, q) * CONFIG.world.streetPremium); },
+  /* street = sprzedaż z ręki klientowi na ulicy miasta 3D (ta sama logika rynku + mała premia) */
+  sell(s, q, street) {
     if (Game.blocked()) return fail('Najpierw dokończ bieżące zdarzenie.');
     q = Math.floor(Number(q));
     if (!STR[s] || !(q >= 1)) return fail('Podaj ilość większą od zera.');
     if (q > S.inv[s]) return fail('Masz tylko ' + S.inv[s] + ' g tej odmiany.');
-    const d = S.loc, rev = Market.quoteSell(d, s, q), dp = Market.depth(d, s);
+    const d = S.loc, rev = street ? Game.streetQuote(s, q) : Market.quoteSell(d, s, q), dp = Market.depth(d, s);
     const gain = Game.heatGain(d, rev, 1);
     S.cash += rev; S.inv[s] -= q;
     if (S.inv[s] === 0) S.avgCost[s] = 0;
@@ -630,9 +638,10 @@ const Game = {
     Game.addHeat(gain);
     S.rep[d] = clamp(S.rep[d] + Math.min(CONFIG.rep.capPerSale, CONFIG.rep.perDepth * q / dp), 0, CONFIG.rep.max);
     S.stats.soldG += q; S.stats.revenue += rev; if (rev > S.stats.bestDeal) S.stats.bestDeal = rev;
-    Game.log('💸', 'Sprzedaż: ' + q + ' g ' + STR[s].name + ' za ' + zl(rev) + ' (' + DIS[d].name + ').');
+    if (street) S.stats.streetDeals = (S.stats.streetDeals || 0) + 1;
+    Game.log(street ? '🤜' : '💸', (street ? 'Sprzedaż z ręki: ' : 'Sprzedaż: ') + q + ' g ' + STR[s].name + ' za ' + zl(rev) + ' (' + DIS[d].name + ').');
     Game.touchWorth(); Game.check(); Store.save();
-    return ok('Sprzedano ' + q + ' g ' + STR[s].name + ' za ' + zl(rev) + '.');
+    return ok((street ? '🤜 Z ręki: ' : 'Sprzedano ') + q + ' g ' + STR[s].name + ' za ' + zl(rev) + '.');
   },
 
   sellClient() {
@@ -1103,7 +1112,7 @@ const Events = {
    ===================================================================== */
 const TUTORIAL = [
   { i:'🌿', t:'Witaj we Wrocławiu!', x:'Masz 500 zł, szkolny plecak i plan: zebrać <b>1 000 000 zł w 60 dni</b> i otworzyć legalną sieć dispensary. Proste? No właśnie.' },
-  { i:'🌆', t:'Otwarte miasto', x:'Jeździsz po trójwymiarowym Wrocławiu: <b>joystick</b> na telefonie, <b>WASD</b> lub strzałki na komputerze. Sześć dzielnic to zielone kręgi ze świetlnym słupem. Na obrzeżach jest tanio, w centrum drogo. Wjazd do nowej dzielnicy kosztuje godziny — dzień ma ich 12. Zbieraj żółte koperty i omijaj patrole, gdy wieziesz towar.' },
+  { i:'🌆', t:'Otwarte miasto', x:'Jeździsz po trójwymiarowym Wrocławiu: <b>joystick</b> na telefonie, <b>WASD</b> lub strzałki na komputerze. Sześć dzielnic to zielone kręgi ze świetlnym słupem. Na obrzeżach jest tanio, w centrum drogo. Wjazd do nowej dzielnicy kosztuje godziny — dzień ma ich 12. Na ulicach chodzą klienci z dymkiem nad głową — podjedź i <b>sprzedaj im z ręki</b>. Zbieraj żółte koperty i omijaj patrole, gdy wieziesz towar.' },
   { i:'📈', t:'Rynek', x:'Kupuj tanio, sprzedawaj drogo. Suwak ustawia ilość, przycisk MAX bierze wszystko. Uwaga: duże transakcje ruszają cenę — zalany rynek płaci mniej.' },
   { i:'🪴', t:'Hodowla', x:'Nasiono + kilka dni cierpliwości = darmowy towar. Zacznij od dwóch doniczek na parapecie, z czasem dokup growbox i lampy.' },
   { i:'🚨', t:'Uwaga policji', x:'Rośnie przy handlu, najszybciej w bogatych dzielnicach. Od 50 grożą nocne naloty, przy <b>100 lądujesz w areszcie</b>. Spada sama o kilka punktów dziennie, resztę załatwia koperta.' },
@@ -1487,6 +1496,7 @@ const UI = {
         '<div>Zebrano z hodowli<b>' + num(st.harvestedG) + ' g</b></div><div>Najlepsza transakcja<b>' + zl(st.bestDeal) + '</b></div>' +
         '<div>Dochód pasywny<b>' + zl(st.passive) + '</b></div><div>Odsetki dla Zbyszka<b>' + zl(st.interest) + '</b></div>' +
         '<div>Naloty / grzywny<b>' + st.raids + ' / ' + zl(st.fines) + '</b></div><div>Stracony towar<b>' + num(st.lostG) + ' g</b></div>' +
+        '<div>Transakcje z ręki<b>' + (st.streetDeals || 0) + '</b></div><div>Odwiedzone noce<b>' + (o.day - 1) + '</b></div>' +
         '<div>Znalezione koperty<b>' + zl(st.found || 0) + '</b></div><div>Ulepszenia<b>' + st.upgrades + '</b></div>' +
         '<div>Przejazdy<b>' + st.trips + '</b></div><div>Zdarzenia losowe<b>' + st.events + '</b></div></div>' +
         '<h3>🏅 Ranking</h3>' + UI.rankTable(o.rank || Store.scores(), S.id) +
@@ -1503,6 +1513,16 @@ const UI = {
     confirmYes() { const f = UI.overlay && UI.overlay.onYes; UI.overlay = null; if (f) f(); UI.render(); },
     toggleMap() { UI.map3d = !UI.map3d; UI.sel = null; UI.render(); },
     worldAct() { if (S && !UI.inTransit()) UI.actions.view('market'); },
+    streetSell() {
+      const n = World.near; if (!S || !n || !n.order || UI.inTransit()) return;
+      const s = n.order.s, q = Math.min(S.inv[s], n.order.q);
+      if (q < 1) { UI.toast('Klient chce ' + STR[s].name + ', a ty tego nie masz.', 'warn'); return; }
+      const run = () => { const r = Game.sell(s, q, true); if (r.ok) { n.order = null; n.cool = CONFIG.world.npcCooldown; n.happy = 1.6; World.near = null; World.hudKey = ''; } UI.result(r); };
+      const after = S.heat + Game.heatGain(S.loc, Game.streetQuote(s, q), 1);
+      if (after >= CONFIG.heat.max) UI.confirm('Ta sprzedaż podbije uwagę policji do <b class="bad">100</b>. To oznacza <b>areszt i koniec gry</b>.', 'Ryzykuję wszystko', run, true);
+      else if (after >= CONFIG.heat.warnAt) UI.confirm('Po tej sprzedaży uwaga policji wyniesie <b class="bad">' + Math.floor(after) + '/100</b>.', 'Robię to', run, true);
+      else run();
+    },
     continue() { const st = Store.load(); if (st) { S = st; if (!S.pickups) S.pickups = []; UI.overlay = null; UI.view = 'map'; UI.sel = null; UI.lastCash = null; } UI.render(); },
     newGame() {
       const inp = UI.$('pname'), name = (inp && inp.value.trim()) || 'Ziomek';
@@ -1622,7 +1642,7 @@ const NEON = [.22, 1, .08];
 
 const World = {
   ok: false, on: false, raf: 0, gl: null, sid: null, zone: null, last: 0, frameNo: 0,
-  p: { x: 0, z: 0, a: 0, v: 0 }, camA: 0, keys: {}, joy: { x: 0, y: 0 }, patrols: [], solid: {}, extra: [], labels: {}, hudKey: '', warnAt: 0, watched: false, vp: null,
+  p: { x: 0, z: 0, a: 0, v: 0 }, camA: 0, keys: {}, joy: { x: 0, y: 0 }, patrols: [], npcs: [], near: null, nodes: {}, nlabels: [], solid: {}, extra: [], labels: {}, hudKey: '', warnAt: 0, watched: false, vp: null,
 
   center(d) { return { x: (d.x - 50) * CONFIG.world.scale, z: (d.y - 50) * CONFIG.world.scale }; },
   riverZ(x) { return -85 - 0.18 * x + 25 * Math.sin(x / 90); },
@@ -1717,6 +1737,10 @@ const World = {
     World.dbuf = gl.createBuffer();
     const lab = UI.$('wlabels');
     DISTRICTS.forEach(d => { const el = document.createElement('div'); el.className = 'wlabel'; lab.appendChild(el); World.labels[d.id] = el; });
+    for (let i = 0; i < 8; i++) { const el = document.createElement('div'); el.className = 'wlabel npc'; el.style.display = 'none'; lab.appendChild(el); World.nlabels.push(el); }
+    const W0 = CONFIG.world, nn = Math.floor(W0.half / W0.cell);
+    DISTRICTS.forEach(d => { const c = World.center(d), set = {}; World.nodes[d.id] = set;
+      for (let i = -nn; i <= nn; i++) for (let j = -nn; j <= nn; j++) { const x = i * W0.cell, z = j * W0.cell; if (Math.hypot(x - c.x, z - c.z) < W0.zoneRadius - 8 && !World.wet(x, z)) set[x + ',' + z] = 1; } });
     const joy = UI.$('joy'), knob = joy.firstElementChild;
     const move = e => { const r = joy.getBoundingClientRect(), m = r.width / 2; let dx = e.clientX - r.left - m, dy = e.clientY - r.top - m; const l = Math.hypot(dx, dy), mx = m * .7; if (l > mx) { dx *= mx / l; dy *= mx / l; } World.joy.x = dx / mx; World.joy.y = -dy / mx; knob.style.transform = 'translate(' + dx + 'px,' + dy + 'px)'; };
     const end = () => { World.joy.x = 0; World.joy.y = 0; knob.style.transform = ''; World.joyId = null; };
@@ -1732,7 +1756,7 @@ const World = {
   keyDown(e) {
     const k = e.key.toLowerCase();
     if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].indexOf(k) >= 0) { World.keys[k] = true; e.preventDefault(); return true; }
-    if (k === 'e' || k === ' ') { e.preventDefault(); UI.actions.worldAct(); return true; }
+    if (k === 'e' || k === ' ' || k === 'f') { e.preventDefault(); if (World.near && (k === 'f' || S.inv[World.near.order.s] > 0)) UI.actions.streetSell(); else UI.actions.worldAct(); return true; }
     return false;
   },
 
@@ -1745,6 +1769,42 @@ const World = {
     for (let i = 0; i < W.patrols; i++) World.patrols.push({ x: rint(-n, n) * C, z: rint(-n, n) * C, dx: 0, dz: 0, left: 0 });
   },
 
+  /* klienci uliczni: chodzą po siatce ulic swojej dzielnicy i chcą kupić konkretną odmianę */
+  newOrder(n) {
+    const d = DIS[n.d]; let total = 0; STRAINS.forEach(s => { total += d.aff[s.id]; });
+    let roll = Math.random() * total, st = STRAINS[0];
+    for (const s of STRAINS) { roll -= d.aff[s.id]; if (roll <= 0) { st = s; break; } }
+    const r = CONFIG.world.streetQty;
+    n.order = { s: st.id, q: Math.max(3, Math.round(Market.depth(n.d, st.id) * rnd(r[0], r[1]))) };
+  },
+  spawnNpcs() {
+    World.npcs = []; World.near = null;
+    DISTRICTS.forEach(d => { const keys = Object.keys(World.nodes[d.id]);
+      for (let i = 0; i < CONFIG.world.npcPerDistrict && keys.length; i++) { const q = pick(keys).split(',');
+        const n = { id: d.id + i, d: d.id, x: Number(q[0]), z: Number(q[1]), dx: 0, dz: 0, left: 0, off: Math.random() < .5 ? -3 : 3, px: 0, pz: 0, order: null, cool: 0, happy: 0,
+          col: pick([[.85, .3, .3], [.3, .5, .85], [.9, .7, .2], [.6, .35, .75], [.3, .7, .6], [.9, .5, .7]]) };
+        n.px = n.x; n.pz = n.z; World.newOrder(n); World.npcs.push(n); } });
+  },
+  updateNpcs(dt) {
+    const W = CONFIG.world, p = World.p; let near = null, nd = W.npcRange;
+    World.npcs.forEach(n => {
+      if (n.happy > 0) n.happy -= dt;
+      if (!n.order) { n.cool -= dt; if (n.cool <= 0) World.newOrder(n); }
+      const dist = Math.hypot(p.x - n.px, p.z - n.pz);
+      if (!(n.order && dist < W.npcRange + 2)) {
+        if (n.left <= 0) {
+          const set = World.nodes[n.d], opts = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(q => set[(n.x + q[0] * W.cell) + ',' + (n.z + q[1] * W.cell)]);
+          const fwd = opts.filter(q => !(q[0] === -n.dx && q[1] === -n.dz)), q = pick(fwd.length ? fwd : (opts.length ? opts : [[0, 0]]));
+          n.dx = q[0]; n.dz = q[1]; n.left = W.cell;
+        }
+        const st = Math.min(n.left, W.npcSpeed * dt); n.x += n.dx * st; n.z += n.dz * st; n.left -= st;
+        n.px = n.x + (n.dz ? n.off : 0); n.pz = n.z + (n.dx ? n.off : 0);
+      }
+      if (n.order && n.d === World.zone && n.d === S.loc && dist < nd) { nd = dist; near = n; }
+    });
+    World.near = near;
+  },
+
   /* widoczność i pętla */
   sync() {
     if (!World.ok) return;
@@ -1752,7 +1812,7 @@ const World = {
     el.classList.toggle('on', want); World.shown = want;
     UI.$('view').style.display = want ? 'none' : '';
     if (!want) { World.on = false; World.keys = {}; return; }
-    if (World.sid !== S.id) { World.sid = S.id; World.place(); World.spawnPatrols(); }
+    if (World.sid !== S.id) { World.sid = S.id; World.place(); World.spawnPatrols(); World.spawnNpcs(); }
     World.resize(); World.hud();
     const run = !UI.currentModal();
     if (run && !World.on) { World.on = true; World.last = 0; if (!World.raf) World.raf = requestAnimationFrame(World.frame); }
@@ -1831,6 +1891,7 @@ const World = {
     else watched = false;
     if (World.watched && !watched) Store.save();
     World.watched = watched;
+    World.updateNpcs(dt);
 
     let da = p.a - World.camA; while (da > Math.PI) da -= Math.PI * 2; while (da < -Math.PI) da += Math.PI * 2;
     World.camA += da * Math.min(1, dt * 3.5);
@@ -1839,13 +1900,17 @@ const World = {
 
   hud() {
     const d = World.zone ? DIS[World.zone] : null, cost = Game.travelCost();
-    const key = [World.zone, S.hours, S.loc, World.watched, S.clients[S.loc] ? 1 : 0, S.up.transport].join('|');
+    const n = World.near, o = n && n.order, have = o ? Math.min(S.inv[o.s], o.q) : 0;
+    const key = [World.zone, S.hours, S.loc, World.watched, S.clients[S.loc] ? 1 : 0, S.up.transport, n ? n.id : '', o ? o.s + o.q : '', have, S.cash].join('|');
     if (key === World.hudKey) return; World.hudKey = key;
     UI.$('wloc').textContent = d ? d.emoji + ' ' + d.name : '🛣️ W trasie';
     UI.$('wsub').textContent = (d ? 'ceny ' + Math.round(Market.index(d.id) * 100) + '% · ' : 'ostatnio: ' + DIS[S.loc].name + ' · ') + '⏱ ' + S.hours + ' h' + (S.hours < cost ? ' — za mało na kolejną dzielnicę' : ' (wjazd ' + cost + ' h)');
     UI.$('wact').style.display = d ? '' : 'none';
     UI.$('wact').textContent = S.clients[S.loc] && d ? '🤝 Handluj (czeka klient)' : '📈 Handluj';
     UI.$('wwarn').style.display = World.watched ? '' : 'none';
+    const sb = UI.$('wsell'); sb.style.display = o ? '' : 'none';
+    if (o) { sb.classList.toggle('off', have < 1);
+      sb.textContent = have >= 1 ? '🤜 Sprzedaj ' + have + ' g ' + STR[o.s].emoji + ' ' + STR[o.s].name + ' za ' + zl(Game.streetQuote(o.s, have)) : '🙅 Klient chce ' + o.q + ' g ' + STR[o.s].emoji + ' ' + STR[o.s].name + ' — nie masz'; }
     DISTRICTS.forEach(x => { World.labels[x.id].textContent = x.emoji + ' ' + x.name + (S.clients[x.id] ? ' 🤝' : ''); World.labels[x.id].classList.toggle('here', x.id === S.loc); });
   },
 
@@ -1880,6 +1945,19 @@ const World = {
       World.box(o, q.x, 1, q.z, 2.3, 1.3, 4.8, rot, [.9, .9, .92]); World.box(o, q.x, 1.9, q.z, 2.1, .8, 2.4, rot, [.15, .25, .6]);
       World.box(o, q.x, 2.5, q.z, 1.4, .35, .5, rot, fl ? [1, .1, .1] : [.1, .3, 1], 2); });
     S.pickups.forEach((q, i) => { World.box(o, q.x, 1.6 + Math.sin(time * 3 + i) * .4, q.z, 1.3, .9, 1.3, time * 2 + i, [1, .85, .2], 2); World.box(o, q.x, 9, q.z, .25, 14, .25, 0, [1, .85, .2], 2); });
+    const shown = [];
+    World.npcs.forEach((q, i) => { const dd = Math.hypot(q.px - p.x, q.pz - p.z); if (dd > 190) return;
+      const rot = Math.atan2(q.dx, q.dz), y = q.happy > 0 ? Math.abs(Math.sin(time * 12)) * 1.2 : (q.left > 0 ? Math.abs(Math.sin(time * 7 + i)) * .15 : 0);
+      World.box(o, q.px, 1.05 + y, q.pz, 1, 1.7, .7, rot, q.col); World.box(o, q.px, 2.3 + y, q.pz, .7, .7, .7, rot, [.95, .75, .6]);
+      if (q.order) { World.box(o, q.px, 4 + Math.sin(time * 4 + i) * .25, q.pz, .55, .55, .55, time * 3 + i, S.inv[q.order.s] > 0 ? NEON : [1, .85, .2], 2); if (dd < 75) shown.push([dd, q]); } });
+    shown.sort((a, b) => a[0] - b[0]);
+    World.nlabels.forEach((el, i) => { const it = shown[i]; if (!it) { el.style.display = 'none'; return; }
+      const q = it[1], X = vp[0] * q.px + vp[4] * 5.2 + vp[8] * q.pz + vp[12], Y = vp[1] * q.px + vp[5] * 5.2 + vp[9] * q.pz + vp[13], Wc = vp[3] * q.px + vp[7] * 5.2 + vp[11] * q.pz + vp[15];
+      if (Wc < 3) { el.style.display = 'none'; return; }
+      const sx = (X / Wc * .5 + .5) * w, sy = (1 - (Y / Wc * .5 + .5)) * h;
+      if (sx < 0 || sx > w || sy < 0 || sy > h) { el.style.display = 'none'; return; }
+      el.style.display = ''; el.textContent = STR[q.order.s].emoji + ' ' + q.order.q + ' g'; el.classList.toggle('have', S.inv[q.order.s] > 0);
+      el.style.transform = 'translate(' + Math.round(sx) + 'px,' + Math.round(sy) + 'px) translate(-50%,-100%)'; });
     bind(World.dbuf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(o), gl.DYNAMIC_DRAW); gl.drawArrays(gl.TRIANGLES, 0, o.length / 10);
 
     DISTRICTS.forEach(d => { const q = World.center(d), el = World.labels[d.id];
@@ -1899,6 +1977,7 @@ const World = {
     DISTRICTS.forEach(d => { const c = World.center(d), here = d.id === S.loc; g.beginPath(); g.arc(X(c.x), Z(c.z), W.zoneRadius * k, 0, Math.PI * 2);
       g.fillStyle = here ? 'rgba(57,255,20,.25)' : 'rgba(255,255,255,.06)'; g.fill(); g.lineWidth = here ? 3 : 1.5; g.strokeStyle = here ? '#39ff14' : 'rgba(57,255,20,.45)'; g.stroke();
       g.fillStyle = '#fff'; g.fillText(d.emoji, X(c.x), Z(c.z)); });
+    World.npcs.forEach(q => { if (!q.order) return; g.fillStyle = S.inv[q.order.s] > 0 ? '#39ff14' : 'rgba(255,255,255,.45)'; g.fillRect(X(q.px) - 2, Z(q.pz) - 2, 4, 4); });
     g.fillStyle = '#ffd94a'; S.pickups.forEach(q => { g.beginPath(); g.arc(X(q.x), Z(q.z), 4, 0, Math.PI * 2); g.fill(); });
     g.fillStyle = Math.floor(time * 4) % 2 ? '#ff4d5e' : '#3e8bff'; World.patrols.forEach(q => { g.fillRect(X(q.x) - 4, Z(q.z) - 4, 8, 8); });
     const p = World.p; g.save(); g.translate(X(p.x), Z(p.z)); g.rotate(-p.a); g.fillStyle = '#fff'; g.strokeStyle = '#000'; g.lineWidth = 2; g.beginPath(); g.moveTo(0, 11); g.lineTo(7, -8); g.lineTo(0, -4); g.lineTo(-7, -8); g.closePath(); g.stroke(); g.fill(); g.restore();
